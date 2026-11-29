@@ -149,6 +149,12 @@ public:
 
     bool send_key(int key) override {
         machine_.display().push_key(static_cast<std::uint16_t>(key));
+        // A framebuffer program may read the keyboard page instead of the
+        // terminal key queue; mirror printable keys so video-window input works
+        // for either input model.
+        if (key >= 0 && key < 256) {
+            (void)machine_.devices().keyboard_push_event(static_cast<std::uint32_t>(key));
+        }
         return true;
     }
     bool send_text(std::string_view text) override {
