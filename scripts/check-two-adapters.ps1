@@ -26,16 +26,23 @@ if (-not $prefix) {
 $prefixArgs = @()
 if ($prefix) { $prefixArgs = @("-DCMAKE_PREFIX_PATH=$prefix") }
 
-cmake -S $root -B $build -G Ninja -DCMAKE_BUILD_TYPE=Debug @prefixArgs `
+# --fresh matters: a reused build directory keeps the prefix from an earlier
+# configure, so the gate could test a stale krc/display package without saying
+# so.
+cmake -S $root -B $build -G Ninja --fresh -DCMAKE_BUILD_TYPE=Debug @prefixArgs `
     -DKRDBG_KR216_ADAPTER=ON -DKRDBG_KR232_ADAPTER=ON
 if ($LASTEXITCODE -ne 0) { throw "configuring two adapters failed" }
 
-cmake --build $build --target krdbg_tests
-if ($LASTEXITCODE -ne 0) { throw "building the two-adapter test binary failed" }
+# Build the adapter test binaries too, not only the bare suite: they are the
+# only Windows build that compiles the adapter code this check exists for.
+cmake --build $build --target krdbg_tests krdbg_kr232_tests krdbg_kr216_tests
+if ($LASTEXITCODE -ne 0) { throw "building the two-adapter test binaries failed" }
 
-$tests = Join-Path $build 'krdbg_tests.exe'
-$output = & $tests 2>&1
-$summary = ($output | Select-Object -Last 1)
-$output | Select-String -Pattern '\[ FAIL \]' | ForEach-Object { $_.Line }
-Write-Output $summary
-if ($summary -notmatch '0 failure') { throw "the two-adapter suite failed: $summary" }
+foreach ($name in @('krdbg_tests', 'krdbg_kr232_tests', 'krdbg_kr216_tests')) {
+    $exe = Join-Path $build "$name.exe"
+    $output = & $exe 2>&1
+    $summary = ($output | Select-Object -Last 1)
+    $output | Select-String -Pattern '\[ FAIL \]' | ForEach-Object { $_.Line }
+    Write-Output "$name`: $summary"
+    if ($summary -notmatch '0 failure') { throw "the two-adapter suite failed: $name`: $summary" }
+}
