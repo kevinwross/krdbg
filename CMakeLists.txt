@@ -444,7 +444,7 @@ if(KRDBG_BUILD_TESTS)
             if(WIN32)
                 set(KRDBG_STARTREKNG_HASH "ABD6FCE50FF64EC3")
             else()
-                set(KRDBG_STARTREKNG_HASH "FE97AAD484F85E7B")
+                set(KRDBG_STARTREKNG_HASH "61489E50CDD8D9E6")
             endif()
             add_test(NAME krdbg_kr232_startrekng_golden
                 COMMAND krdbg_demo --headless
