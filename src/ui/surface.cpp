@@ -4534,8 +4534,13 @@ bool DebuggerSurface::Impl::key_down(const platform::Event& event) {
         }
     }
     // The video preview owns the keyboard while it has guest focus: a character
-    // typed there is guest input, never one of the debugger's letter shortcuts.
-    if (video_tab && video_guest_focus && character != 0) {
+    // typed there is guest input for the text display when the target has one,
+    // never one of the debugger's letter shortcuts. A target with only a
+    // framebuffer and COM keeps the old consume-without-forwarding behaviour.
+    if (video_tab && video_guest_focus) {
+        if (session->text_display() != nullptr) {
+            return handle_display_key(event);
+        }
         return true;
     }
     if (is_letter(character, 'R')) {
@@ -4551,11 +4556,14 @@ bool DebuggerSurface::Impl::key_down(const platform::Event& event) {
 
 // A key typed into the popped-out video window. The debugger function keys keep
 // working there and are passed through unchanged so Shift and Ctrl reach the
-// same handlers as in the main window (PLAN.md §6.2). A character is guest
-// input: IDebugTarget exposes no screen keyboard, so it goes to the guest's one
-// input channel, the COM input queue, and only while the video tab has guest
-// focus; otherwise it is consumed so it can never become a debugger shortcut.
+// same handlers as in the main window (PLAN.md §6.2). Character input belongs to
+// the guest: the text display is stdin when the target has one, otherwise the
+// video window's character input goes to the COM queue.
 void DebuggerSurface::Impl::forward_video_key(const platform::Event& event) {
+    if (session->text_display() != nullptr) {
+        forward_display_key(event);
+        return;
+    }
     switch (event.key) {
     case platform::key::F5:
     case platform::key::F6:

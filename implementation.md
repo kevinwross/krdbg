@@ -1281,6 +1281,7 @@ The optional text-terminal interface and the DISPLAY device tab are in `main`
   `kr232_scenario_startrekng` now asserts the display grid and empty COM instead
   of the old console stream; both fixtures are committed and covered by the
   drift checks.
+- Video-window input (2026-11-29): when the target provides a text display, printable keys pressed while the VIDEO window has guest focus are forwarded through `IDebugTarget::text_display()` so framebuffer guests and terminal guests receive them by the same path; `tests/test_surface.cpp` covers `surface_video_focus_sends_guest_keys_to_the_text_display`. The kr232 adapter also mirrors printable key codes into the machine's keyboard event page, because a framebuffer guest may read that page instead of the terminal key queue. The popped-out VIDEO window path and the adapter keyboard-page mirror are not yet asserted directly; that remains a test gap.
 - `scripts/build-tictactoe-kr216.ps1` / `.sh` rebuild KRCompiler's real
   tictactoe example for kr216 with the current runtime and no getchar/rand shims;
   when the transient image exists, `krdbg_kr216_tictactoe` runs it through the

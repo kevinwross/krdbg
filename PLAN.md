@@ -1563,7 +1563,9 @@ From `docs/ui.md:135-252` and `debugger_ui.cpp:4481-4736`:
   native size or aspect-preserving fit, nearest-neighbour, with a `1:1`/`FIT`
   toggle. It forwards keyboard and pointer events to the guest screen, except
   debugger function keys (`F5`, `F6`, `F9`–`F11`), which still reach the
-  debugger. Closing it does not quit the debugger or unload the target.
+  debugger. Character input goes to the text display when the target exposes
+  one (the guest stdin), otherwise to the COM input queue. Closing it does not
+  quit the debugger or unload the target.
 - Registers: click to edit (hex), PC/SP included; flags clickable except mode;
   FPRs open a decimal/scientific editor with a `DOUBLE/FLOAT` toggle, and a
   DOUBLE-view value with a zero upper half is also labelled `f32`; matrix cells

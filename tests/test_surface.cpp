@@ -611,6 +611,19 @@ KRDBG_TEST(surface_video_tab_fit_popout_and_focus) {
     CHECK(!scene.surface->video_popped());
 }
 
+KRDBG_TEST(surface_video_focus_sends_guest_keys_to_the_text_display) {
+    krdbg::test::TestScene scene(true, false, false, true, true, true);
+    const krdbg::Rect video = scene.surface->layout().toolbar_video;
+    CHECK(scene.click(center_x(video), center_y(video)));
+    const krdbg::Rect preview = scene.surface->layout().video_preview;
+    CHECK(scene.click(center_x(preview), center_y(preview)));
+    CHECK(scene.send_key(0, 'q'));
+    CHECK_EQ(scene.surface->com_queued(), 0U);
+    const std::vector<int>& keys = scene.fake_target->display_source().keys();
+    CHECK_EQ(keys.size(), 1U);
+    CHECK_EQ(keys.front(), static_cast<int>('q'));
+}
+
 KRDBG_TEST(null_video_window_creates_no_os_window) {
     std::unique_ptr<krdbg::platform::IVideoWindow> video =
         krdbg::platform::create_video_window();
