@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -57,6 +58,90 @@ std::string serial_text(krdbg::IComPort* port) {
         text.push_back(static_cast<char>(byte));
     }
     return text;
+}
+
+// ---- guest observation of the device window ---------------------------------
+//
+// The adapter exposes a loaded machine only through IDebugTarget, and the
+// device window is kernel-only MMIO that read_memory does not serve. A test that
+// wants the keyboard page therefore executes a guest load from it, exactly as a
+// framebuffer program does: a few kernel-mode instructions are written into
+// unused RAM and stepped, the way kr232_adapter_advances_by_decoded_length
+// already places scratch code.
+constexpr std::uint32_t kInjectedCode = 0x00100000u;
+constexpr std::uint32_t kInjectedBuffer = 0x00100100u;
+// kr232-devices.md §6: page 6 is the keyboard. DATA at +0x00 pops one event
+// (all ones when empty); STATUS at +0x04 has AVAILABLE in bit 0 and the queue
+// count in bits 8-15.
+constexpr std::uint32_t kKeyboardPage = 0xFFF06000u;
+constexpr std::uint32_t kKeyboardData = kKeyboardPage + 0x00u;
+constexpr std::uint32_t kKeyboardStatus = kKeyboardPage + 0x04u;
+constexpr std::uint32_t kNoEvent = 0xFFFFFFFFu;
+
+void append_word(std::vector<std::uint8_t>& code, std::uint32_t value) {
+    for (int shift = 0; shift < 32; shift += 8) {
+        code.push_back(static_cast<std::uint8_t>((value >> shift) & 0xFFu));
+    }
+}
+
+// kr232-isa §5: 0x50 | Rd is `LD Rd, #imm32`, five bytes little-endian.
+void append_load_immediate(std::vector<std::uint8_t>& code, std::uint8_t reg,
+                           std::uint32_t value) {
+    code.push_back(static_cast<std::uint8_t>(0x50u | reg));
+    append_word(code, value);
+}
+
+// kr232-isa §5: 0x60 | Rd is `LD Rd, [addr32]`, five bytes little-endian.
+void append_load_absolute(std::vector<std::uint8_t>& code, std::uint8_t reg,
+                          std::uint32_t address) {
+    code.push_back(static_cast<std::uint8_t>(0x60u | reg));
+    append_word(code, address);
+}
+
+// Writes `code` at kInjectedCode, sets PC to it, and retires `instructions`
+// instructions. A non-retired step means the injected program is wrong, so it
+// fails rather than silently leaving a register unset.
+void run_injected(krdbg::IDebugTarget& target,
+                  const std::vector<std::uint8_t>& code, int instructions) {
+    CHECK(target.write_memory(kInjectedCode,
+                              std::span<const std::uint8_t>(code)));
+    CHECK(target.set_pc(kInjectedCode));
+    for (int index = 0; index < instructions; ++index) {
+        const krdbg::StopResult stop = target.step_instruction();
+        CHECK(stop.kind == krdbg::StopKind::Retired);
+    }
+}
+
+// Executes one guest load from the device window and returns the word read.
+// R2 is the adapter's result register and remains readable afterwards.
+std::uint32_t read_device_word(krdbg::IDebugTarget& target, std::uint32_t address) {
+    std::vector<std::uint8_t> code;
+    append_load_absolute(code, 2, address);
+    run_injected(target, code, 1);
+    krdbg::ScalarValue result;
+    CHECK(target.read_value("gpr", 2, result));
+    return static_cast<std::uint32_t>(result.bits);
+}
+
+// Runs the guest's one-byte standard-input read (SYS 2, descriptor 0) and
+// returns the SYS result: 1 with `byte` filled when the display queue had a
+// byte, or kRefused (-1) when it had nothing. The empty read is also what arms
+// the display's line editor, which is when a key sent afterwards is echoed.
+std::uint32_t read_display_byte(krdbg::IDebugTarget& target, std::uint8_t& byte) {
+    std::vector<std::uint8_t> code;
+    append_load_immediate(code, 7, 2);  // SYS call 2: read
+    append_load_immediate(code, 2, 0);  // descriptor 0: the display's input
+    append_load_immediate(code, 3, kInjectedBuffer);
+    append_load_immediate(code, 4, 1);  // one byte
+    code.push_back(0x73);               // SYS (kr232-isa §4.2)
+    run_injected(target, code, 5);
+    krdbg::ScalarValue result;
+    CHECK(target.read_value("gpr", 2, result));
+    if (result.bits == 1U) {
+        CHECK(target.read_memory(kInjectedBuffer,
+                                 std::span<std::uint8_t>(&byte, 1)));
+    }
+    return static_cast<std::uint32_t>(result.bits);
 }
 
 } // namespace
@@ -424,6 +509,96 @@ KRDBG_TEST(kr232_com_status_tracks_the_console) {
     CHECK(!status.overrun);
     CHECK(status.rx_ready);
 }
+
+// While the VIDEO window has guest focus the surface sends printable keys
+// through ITextDisplay. A framebuffer guest reads the machine's keyboard page
+// rather than the terminal key queue, so the adapter mirrors the key there as
+// well: one push serves both input models.
+KRDBG_TEST(kr232_adapter_mirrors_printable_keys_to_the_keyboard_page) {
+    krdbg::kr232adapter::LoadedProgram loaded;
+    std::string error;
+    if (!krdbg::kr232adapter::load_image(fixture_path(), {}, loaded, error)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(loaded.target != nullptr);
+    if (loaded.target == nullptr) {
+        return;
+    }
+    krdbg::ITextDisplay* display = loaded.target->text_display();
+    CHECK(display != nullptr);
+    if (display == nullptr) {
+        return;
+    }
+
+    CHECK(display->send_key('q'));
+
+    // STATUS reports one queued event (AVAILABLE plus the count in bits 8-15)
+    // and DATA pops that event.
+    const std::uint32_t status = read_device_word(*loaded.target, kKeyboardStatus);
+    CHECK_EQ(status & 0x1u, 1u);
+    CHECK_EQ((status >> 8) & 0xFFu, 1u);
+    CHECK_EQ(read_device_word(*loaded.target, kKeyboardData),
+             static_cast<std::uint32_t>('q'));
+    // One push is one event, not a stream of the same key.
+    CHECK_EQ(read_device_word(*loaded.target, kKeyboardData), kNoEvent);
+
+    // The terminal queue received the same key: the guest's standard-input read
+    // answers it as a byte.
+    std::uint8_t byte = 0;
+    CHECK_EQ(read_display_byte(*loaded.target, byte), 1u);
+    CHECK_EQ(byte, static_cast<std::uint8_t>('q'));
+}
+
+// A key the keyboard event page cannot carry (a code at or above 256, here the
+// extended TextKey::Left) is not mirrored into it, matching the adapter's
+// 8-bit range check. The display still receives it: with the line editor armed
+// by an empty guest read, the editor consumes Left and the reported cursor
+// shows the caret it moved.
+KRDBG_TEST(kr232_adapter_does_not_mirror_out_of_range_keys_to_the_keyboard_page) {
+    krdbg::kr232adapter::LoadedProgram loaded;
+    std::string error;
+    if (!krdbg::kr232adapter::load_image(fixture_path(), {}, loaded, error)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(loaded.target != nullptr);
+    if (loaded.target == nullptr) {
+        return;
+    }
+    krdbg::ITextDisplay* display = loaded.target->text_display();
+    CHECK(display != nullptr);
+    if (display == nullptr) {
+        return;
+    }
+
+    // Nothing is queued, so the read answers kRefused and arms the line editor.
+    std::uint8_t byte = 0;
+    CHECK_EQ(read_display_byte(*loaded.target, byte), kNoEvent);
+
+    krdbg::TextDisplayView before;
+    CHECK(display->frame(before));
+    const int caret_col = before.cursor.col;
+
+    // The printable key proves the page's mirror is live in this same session:
+    // the editor echoes it and the page carries it.
+    CHECK(display->send_key('a'));
+    krdbg::TextDisplayView typed;
+    CHECK(display->frame(typed));
+    CHECK_EQ(typed.cursor.col, caret_col + 1);
+    CHECK_EQ(read_device_word(*loaded.target, kKeyboardData),
+             static_cast<std::uint32_t>('a'));
+
+    // TextKey::Left is 0x0102, wider than the page's event word, so it is not
+    // mirrored. The editor still consumes it, moving the caret back to the start
+    // of the line, which is how display receipt stays observable.
+    CHECK(display->send_key(static_cast<int>(krdbg::TextKey::Left)));
+    krdbg::TextDisplayView moved;
+    CHECK(display->frame(moved));
+    CHECK_EQ(moved.cursor.col, caret_col);
+    CHECK_EQ(read_device_word(*loaded.target, kKeyboardData), kNoEvent);
+}
+
 KRDBG_TEST(kr232_adapter_steps_to_a_line_breakpoint) {
     krdbg::kr232adapter::LoadedProgram loaded;
     std::string error;

@@ -328,6 +328,21 @@ if(KRDBG_BUILD_TESTS)
         KRDBG_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kdbg"
         KRDBG_PROJECT_VERSION="${PROJECT_VERSION}"
         KRDBG_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    # Popped-out window input has its own binary because the presenter factory
+    # may have exactly one definition per executable: krdbg_tests links the null
+    # presenter, whose IVideoWindow::poll never yields an event, so the surface's
+    # forward_video_key() route is unreachable there. This target links
+    # tests/test_presenter.cpp instead — a null presenter clone that a test can
+    # feed events through — which is the only way to type into a window the
+    # surface owns.
+    add_executable(krdbg_video_input_tests
+        tests/test_main.cpp
+        tests/test_surface_video_input.cpp
+        tests/test_presenter.cpp
+    )
+    target_link_libraries(krdbg_video_input_tests PRIVATE krdbg_ui krdbg_warnings)
+    add_test(NAME krdbg_video_input COMMAND krdbg_video_input_tests)
+
     if(KRDBG_KR32_ADAPTER OR KRDBG_KR16_ADAPTER)
         target_sources(krdbg_tests PRIVATE tests/test_host_build.cpp)
     endif()
