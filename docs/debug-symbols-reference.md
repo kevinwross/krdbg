@@ -299,6 +299,23 @@ now lists C++ member-function parameters and locals (§6.1). Values are read fro
 `frame_base + frame_offset`, or from the live-range register inside a `P` range
 (§5.3).
 
+**`I` — indirect variable location (KDBG v1.2, ADR 0067).** A by-value aggregate
+parameter is passed as a hidden pointer (ADR 0066), so the callee's argument slot
+holds the object's address, not the object. A `V` record would show the pointer's
+bytes as the record; the v1.2 bridge letter `I` (`I <function> <name>
+<frame-offset> <type> <size>`, KDBG tag 19 in `.kdbg_var`) instead says "read the
+pointer, then read the object". `type` and `size` describe the object and the
+frame offset follows the target's `V` convention — the KR16 and kr216 adapters
+negate both record kinds at load (`KD/adapters/kr16/kr16_adapter.cpp`,
+`KD/adapters/kr216/kr216_adapter.cpp`). krdbg translates it to
+`LocationKind::IndirectFrameOffset`; the reader takes a pointer of the target's
+width and byte order from `frame_base + frame_offset`, treats a zero pointer as
+"not written yet" and reports the variable unavailable without reading address
+zero, and otherwise reads the object there and expands its members normally
+(`KD/src/core/variables.cpp`). A payload without `I` records is a v1.1 producer
+and lists no row for that parameter; KDBG's minor is `2` only when at least one
+`I` record is present.
+
 ### 2.6 `W` — variable kind, scope and flags
 
 KR32 writes `W <function> <name> <kind> <scope> <flags>` with `kind` = `param` or
@@ -519,6 +536,7 @@ Verified against `KD/src/kdbg/kdbg.cpp:62-218` and by loading hand-built payload
 |---|---|
 | `KdbgScope` (bridge `K`) | decoded; `translate` reads only a function-scope record to recover `FunctionInfo::symbol` when the payload's V/W records use it. No scope table in `DebugInfo`, so nested scopes are ignored |
 | `KdbgLocation` (bridge `P`) | decoded and translated to `DebugInfo::locations`; the PC-aware selection reads the register inside a range and reports `<optimized out>` outside it when the slot is unusable |
+| `KdbgImage::indirect_variables` (bridge `I`) | decoded and translated to `LocationKind::IndirectFrameOffset`; the reader dereferences the slot and a zero pointer makes the variable unavailable |
 | `KdbgVarInfo::flags` (`W` flags word) | bit 2 (`0x4`) becomes `VariableSlotUnusable`; bits 0 and 1 are not read, and the kind still sets the primary `VariableFlag` |
 | `W` kind `static` | maps to `VariableStatic`; no producer emits it for KR32 |
 | `KdbgFunction::type` (`F` return type) | discarded (`FunctionInfo` has no type field) |
@@ -526,7 +544,7 @@ Verified against `KD/src/kdbg/kdbg.cpp:62-218` and by loading hand-built payload
 | `KdbgSource::name` | derived from the path; the record carries only id and path |
 | `KdbgMember::size` | discarded; member size comes from the member type's `T` size |
 | `KdbgType::base` | resolved to a `TypeId`, never used for expansion |
-| `KdbgImage::minor_version` | not checked; v1 and v1.1 payloads both decode |
+| `KdbgImage::minor_version` | checked against the reader's supported minor (`2`); v1, v1.1 and v1.2 payloads decode, `require_kdbg_feature` reports "newer KDBG" for a newer minor and "predates" for records an older payload lacks |
 | `KdbgImage::target_id`, `::abi_version`, `::build_id`, `::compiler` | copied into `DebugInfo`, read by nothing in `KD/src` or `KD/src/ui` |
 | `DebugInfo::symbols` | populated from every `Symbol` record, read only by merge |
 | `VariableInfo::decl_line` | always 0 in the KDBG path |

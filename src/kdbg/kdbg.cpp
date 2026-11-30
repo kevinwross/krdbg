@@ -73,6 +73,9 @@ void assign_function_symbols(const krc::debug::KdbgImage& image, DebugInfo& out)
     for (const krc::debug::KdbgVariable& variable : image.variables) {
         variable_functions.insert(variable.function);
     }
+    for (const krc::debug::KdbgVariable& variable : image.indirect_variables) {
+        variable_functions.insert(variable.function);
+    }
     for (const krc::debug::KdbgVarInfo& info : image.variable_info) {
         variable_functions.insert(info.function);
     }
@@ -186,43 +189,66 @@ void translate(const krc::debug::KdbgImage& image, DebugInfo& out) {
                               &metadata);
     }
 
-    out.variables.reserve(image.variables.size() + image.symbols.size());
+    // The location differs between a direct record and a v1.2 indirect one, but
+    // the W-record join and the signed frame displacement are the same, so one
+    // conversion serves both.
+    const auto translate_variable =
+        [&out, &variable_info](const krc::debug::KdbgVariable& variable,
+                               LocationKind kind) {
+            VariableInfo info;
+            info.function = variable.function;
+            info.name = variable.name;
+            info.type = type_id(out, variable.type);
+            info.size = variable.size;
+            // The payload's offset is a signed 32-bit frame displacement, and the
+            // debugger adds it to the frame base. Widening it unsigned turns -4
+            // into 4294967292, which reads a local four gigabytes away from where
+            // it lives.
+            info.location = Location{
+                kind,
+                static_cast<std::int64_t>(static_cast<std::int32_t>(
+                    variable.offset)),
+                {}, 0, 0};
+            info.flags =
+                variable.function.empty() ? VariableGlobal : VariableLocal;
+            const auto metadata =
+                variable_info.find(variable.function + "\n" + variable.name);
+            if (metadata != variable_info.end()) {
+                info.scope = metadata->second->scope;
+                switch (metadata->second->kind) {
+                case krc::debug::KdbgVariableKind::Parameter:
+                    info.flags = VariableParam;
+                    break;
+                case krc::debug::KdbgVariableKind::Static:
+                    info.flags = VariableStatic;
+                    break;
+                case krc::debug::KdbgVariableKind::Local:
+                    info.flags = VariableLocal;
+                    break;
+                }
+                // W flag bit 2 (0x4) marks a home slot the producer no longer
+                // maintains. The other bits (address-taken, read-only) have no
+                // consumer here; an out-of-range read must not use this slot.
+                if ((metadata->second->flags & 0x4U) != 0U) {
+                    info.flags |= krdbg::VariableSlotUnusable;
+                }
+            }
+            return info;
+        };
+
+    out.variables.reserve(image.variables.size() +
+                          image.indirect_variables.size() +
+                          image.symbols.size());
     for (const krc::debug::KdbgVariable& variable : image.variables) {
-        VariableInfo info;
-        info.function = variable.function;
-        info.name = variable.name;
-        info.type = type_id(out, variable.type);
-        info.size = variable.size;
-        // The payload's offset is a signed 32-bit frame displacement, and the
-        // debugger adds it to the frame base. Widening it unsigned turns -4 into
-        // 4294967292, which reads a local four gigabytes away from where it lives.
-        info.location = Location{LocationKind::FrameOffset,
-                                 static_cast<std::int64_t>(static_cast<std::int32_t>(variable.offset)),
-                                 {}, 0, 0};
-        info.flags = variable.function.empty() ? VariableGlobal : VariableLocal;
-        const auto metadata =
-            variable_info.find(variable.function + "\n" + variable.name);
-        if (metadata != variable_info.end()) {
-            info.scope = metadata->second->scope;
-            switch (metadata->second->kind) {
-            case krc::debug::KdbgVariableKind::Parameter:
-                info.flags = VariableParam;
-                break;
-            case krc::debug::KdbgVariableKind::Static:
-                info.flags = VariableStatic;
-                break;
-            case krc::debug::KdbgVariableKind::Local:
-                info.flags = VariableLocal;
-                break;
-            }
-            // W flag bit 2 (0x4) marks a home slot the producer no longer
-            // maintains. The other bits (address-taken, read-only) have no
-            // consumer here; an out-of-range read must not use this slot.
-            if ((metadata->second->flags & 0x4U) != 0U) {
-                info.flags |= krdbg::VariableSlotUnusable;
-            }
-        }
-        out.variables.push_back(std::move(info));
+        out.variables.push_back(
+            translate_variable(variable, LocationKind::FrameOffset));
+    }
+    // v1.2: `offset` names a slot that holds the object's address, while `type`
+    // and `size` describe the object. A by-value aggregate parameter therefore
+    // expands from the dereferenced bytes, never from the pointer's.
+    for (const krc::debug::KdbgVariable& variable : image.indirect_variables) {
+        out.variables.push_back(
+            translate_variable(variable, LocationKind::IndirectFrameOffset));
     }
 
     // KDBG records data symbols separately from locals. Expose the data ones as

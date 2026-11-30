@@ -1,6 +1,7 @@
 #include "variables.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -85,6 +86,38 @@ bool read_variable_storage(const IDebugTarget& target, std::uint64_t frame_base,
     case LocationKind::FrameOffset: {
         const auto address = static_cast<std::uint64_t>(
             static_cast<std::int64_t>(frame_base) + location.frame_offset);
+        out.resize(size);
+        return target.read_memory(address, out);
+    }
+    case LocationKind::IndirectFrameOffset: {
+        // The slot holds the object's address, not the object. Its width and byte
+        // order are the target's, so a 16-bit machine reads two bytes and a
+        // 32-bit one four.
+        const TargetLayout& layout = target.layout(target.current_context());
+        if (layout.pointer_bits == 0 || layout.pointer_bits % 8U != 0U ||
+            layout.pointer_bits / 8U > sizeof(std::uint64_t)) {
+            return false;
+        }
+        const std::size_t pointer_bytes = layout.pointer_bits / 8U;
+        const auto slot = static_cast<std::uint64_t>(
+            static_cast<std::int64_t>(frame_base) + location.frame_offset);
+        std::array<std::uint8_t, sizeof(std::uint64_t)> pointer{};
+        if (!target.read_memory(slot,
+                                std::span<std::uint8_t>(pointer.data(), pointer_bytes))) {
+            return false;
+        }
+        std::uint64_t address = 0;
+        for (std::size_t index = 0; index < pointer_bytes; ++index) {
+            const std::size_t source =
+                layout.little_endian ? index : pointer_bytes - 1 - index;
+            address |= static_cast<std::uint64_t>(pointer[source]) << (8 * index);
+        }
+        // Zero means the prologue has not spilled the argument yet. Address zero
+        // is never the object, and reading it would show bytes that are not the
+        // parameter; report the variable unavailable instead.
+        if (address == 0) {
+            return false;
+        }
         out.resize(size);
         return target.read_memory(address, out);
     }

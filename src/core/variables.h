@@ -12,8 +12,12 @@ namespace krdbg::detail {
 
 // Reads the bytes that back a variable at the current stop. A FrameOffset is
 // resolved against frame_base, an Absolute location against its address, and a
-// Register against the target's value width and byte order. Returns false when
-// the location is None, the size is unusable, or the memory is unreadable.
+// Register against the target's value width and byte order. An
+// IndirectFrameOffset reads a pointer of the target's width at
+// frame_base + offset and then the object it addresses; a zero pointer means the
+// slot has not been written yet, so it returns false rather than reading address
+// zero. Returns false when the location is None, the size is unusable, or the
+// memory is unreadable.
 bool read_variable_storage(const IDebugTarget& target, std::uint64_t frame_base,
                            const VariableInfo& variable,
                            std::vector<std::uint8_t>& out);

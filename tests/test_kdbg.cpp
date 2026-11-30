@@ -423,6 +423,81 @@ KRDBG_TEST(kdbg_translates_location_records) {
     CHECK(translate_image(without_locations).locations.empty());
 }
 
+KRDBG_TEST(kdbg_translates_indirect_variables) {
+    krc::debug::KdbgImage image;
+    image.target_id = 5;
+    image.pointer_width = 4;
+    image.functions = {{"sum_vec", 0x1000, 0x1040, 0, ""}};
+    image.types = {{"i32", 4, "builtin", "", "", 0, "", {}},
+                   {"Vec", 8, "struct", "", "", 0, "",
+                    {{"x", 0, 4, "i32"}, {"y", 4, 4, "i32"}}}};
+    // A by-value record parameter: the offset names the argument slot holding its
+    // address, and type/size describe the object there (v1.2, ADR 0067).
+    image.indirect_variables = {{"sum_vec", "v", 0xFFFFFFF8U, 8, "Vec"}};
+    image.variable_info = {
+        {"sum_vec", "v", krc::debug::KdbgVariableKind::Parameter, 0, "sum_vec"}};
+
+    const std::vector<std::uint8_t> payload = krc::debug::encode_kdbg(image);
+    CHECK(payload.size() > 8U);
+    // A payload carrying the record declares minor 2 even though the caller left
+    // the image's minor at its default of 1.
+    CHECK_EQ(payload[6], 2U);
+    CHECK_EQ(payload[7], 0U);
+
+    const krdbg::DebugInfo info = translate_image(image);
+    CHECK_EQ(info.variables.size(), 1U);
+    const krdbg::VariableInfo* vec = find_variable(info, "v");
+    CHECK(vec != nullptr);
+    if (vec == nullptr) {
+        return;
+    }
+    CHECK(vec->location.kind == krdbg::LocationKind::IndirectFrameOffset);
+    CHECK_EQ(vec->location.frame_offset, std::int64_t{-8});
+    CHECK_EQ(vec->size, 8U);
+    CHECK_EQ(type_name(info, vec->type), "Vec");
+    CHECK((vec->flags & krdbg::VariableParam) != 0U);
+    CHECK_EQ(vec->scope, "sum_vec");
+}
+
+KRDBG_TEST(kdbg_reads_a_v1_1_payload_without_indirect_records) {
+    const std::vector<std::uint8_t> payload = read_binary("fake.kdbg");
+    CHECK(!payload.empty());
+
+    krc::debug::KdbgImage raw;
+    std::string error;
+    CHECK(krc::debug::decode_kdbg(payload, raw, error));
+    CHECK_EQ(raw.minor_version, 1U);
+    CHECK(raw.indirect_variables.empty());
+    // A requirement on a v1.2-only record reports an old payload, not a payload
+    // from a newer reader; the reader still decodes every v1.1 record.
+    std::string requirement;
+    CHECK(!krc::debug::require_kdbg_feature(
+        raw, krc::debug::KdbgFeature::IndirectVariables, requirement));
+    CHECK(requirement.find("predates the indirect-variable") !=
+          std::string::npos);
+
+    // The consumer translation is unchanged: the direct variables are still
+    // listed with their frame offsets.
+    krdbg::DebugInfo info;
+    CHECK(krdbg::kdbg::read_payload(payload, info, error));
+    const krdbg::VariableInfo* total = find_variable(info, "total");
+    CHECK(total != nullptr);
+    CHECK(total != nullptr &&
+          total->location.kind == krdbg::LocationKind::FrameOffset);
+    CHECK(total != nullptr && total->location.frame_offset == 8);
+
+    // A v1 payload (minor 0) still decodes: the reader accepts every older minor
+    // and only reports the missing records when a caller requires one.
+    std::vector<std::uint8_t> v1 = payload;
+    v1[6] = 0;
+    v1[7] = 0;
+    fix_header_crc(v1);
+    krc::debug::KdbgImage v1_image;
+    CHECK(krc::debug::decode_kdbg(v1, v1_image, error));
+    CHECK_EQ(v1_image.minor_version, 0U);
+    CHECK(v1_image.indirect_variables.empty());
+}
+
 KRDBG_TEST(kdbg_derives_the_function_symbol_from_the_scope_record) {
     krc::debug::KdbgImage image;
     image.target_id = 5;

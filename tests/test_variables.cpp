@@ -85,6 +85,49 @@ KRDBG_TEST(variable_storage_rejects_unreadable_locations) {
     CHECK(!krdbg::detail::read_variable_storage(target, 0x2100, outside, storage));
 }
 
+KRDBG_TEST(variable_storage_dereferences_an_indirect_frame_slot) {
+    krdbg::FakeTarget target;
+    // The frame slot at -4 holds the object's address; the object holds 42.
+    const std::array<std::uint8_t, 4> slot{0x04, 0x20, 0x00, 0x00};
+    CHECK(target.write_memory(0x20FC, slot));
+    const std::array<std::uint8_t, 4> object{42, 0, 0, 0};
+    CHECK(target.write_memory(0x2004, object));
+
+    const VariableInfo variable =
+        make_variable(4, 0, krdbg::Location{
+                               LocationKind::IndirectFrameOffset, -4, {}, 0, 0});
+    std::vector<std::uint8_t> storage;
+    CHECK(krdbg::detail::read_variable_storage(target, 0x2100, variable, storage));
+    CHECK_EQ(storage.size(), 4U);
+    CHECK_EQ(storage[0], 42U);
+
+    // The object's size comes from the record, not from the pointer's width.
+    const std::array<std::uint8_t, 8> wide_object{42, 0, 0, 0, 7, 0, 0, 0};
+    CHECK(target.write_memory(0x2004, wide_object));
+    const VariableInfo wide = make_variable(
+        8, 0, krdbg::Location{LocationKind::IndirectFrameOffset, -4, {}, 0, 0});
+    CHECK(krdbg::detail::read_variable_storage(target, 0x2100, wide, storage));
+    CHECK_EQ(storage.size(), 8U);
+    CHECK_EQ(storage[0], 42U);
+    CHECK_EQ(storage[4], 7U);
+}
+
+KRDBG_TEST(variable_storage_reports_an_unwritten_indirect_slot_as_unreadable) {
+    krdbg::FakeTarget target;
+    // A zero pointer means the prologue has not spilled the argument yet. The
+    // read must fail instead of dereferencing address zero.
+    const VariableInfo variable =
+        make_variable(8, 0, krdbg::Location{
+                               LocationKind::IndirectFrameOffset, -4, {}, 0, 0});
+    std::vector<std::uint8_t> storage;
+    CHECK(!krdbg::detail::read_variable_storage(target, 0x2100, variable, storage));
+
+    // A slot that holds an address the target cannot read is unreadable too.
+    const std::array<std::uint8_t, 4> slot{0x00, 0x00, 0x02, 0x00};
+    CHECK(target.write_memory(0x20FC, slot));
+    CHECK(!krdbg::detail::read_variable_storage(target, 0x2100, variable, storage));
+}
+
 KRDBG_TEST(register_held_aggregate_expands_through_its_type) {
     krdbg::FakeTarget target;
     CHECK(target.write_value("core", 5, ScalarValue{0x0000000200000001ULL, 64}));

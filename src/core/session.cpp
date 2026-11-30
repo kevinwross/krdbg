@@ -77,6 +77,7 @@ bool same_location(const Location& left, const Location& right) {
     case LocationKind::None:
         return true;
     case LocationKind::FrameOffset:
+    case LocationKind::IndirectFrameOffset:
         return left.frame_offset == right.frame_offset;
     case LocationKind::Register:
         return left.group == right.group && left.index == right.index;
@@ -235,6 +236,15 @@ struct DebugSession::Impl {
             target != nullptr &&
             detail::read_variable_storage(*target, frame_base, view.location,
                                           view.size, storage);
+        // An indirect location whose slot still holds zero has no object to show.
+        // Report that instead of the aggregate placeholder the type would
+        // otherwise render, so the surface says "unavailable" rather than "{}".
+        if (!readable &&
+            view.location.kind == LocationKind::IndirectFrameOffset) {
+            view.value = "?";
+            view.unavailable = true;
+            return view;
+        }
         if (type != nullptr && (type->kind == TypeKind::Struct ||
                                 type->kind == TypeKind::Union ||
                                 type->kind == TypeKind::Array)) {

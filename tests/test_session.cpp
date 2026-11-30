@@ -153,6 +153,38 @@ std::unique_ptr<DebugSession> make_location_session(FakeTarget** out) {
         std::optional<krdbg::DebugInfo>{make_location_debug_info()}, reload);
 }
 
+// A model with one function and one by-value aggregate parameter `v` whose frame
+// slot holds the object's address (KDBG v1.2, ADR 0067).
+krdbg::DebugInfo make_indirect_debug_info() {
+    krdbg::DebugInfo info;
+    info.pointer_bits = 32;
+
+    krdbg::TypeInfo int_type;
+    int_type.name = "int";
+    int_type.size = 4;
+    krdbg::TypeInfo vec;
+    vec.name = "Vec";
+    vec.size = 8;
+    vec.kind = krdbg::TypeKind::Struct;
+    vec.members = {krdbg::MemberInfo{"x", 0, 0}, krdbg::MemberInfo{"y", 0, 4}};
+    info.types = {int_type, vec};
+    info.type_by_name = {{"int", 0}, {"Vec", 1}};
+
+    info.functions = {
+        krdbg::FunctionInfo{"sum_vec", "sum_vec", 0x1000, 0x1040, 0, 0, 0}};
+
+    krdbg::VariableInfo v;
+    v.function = "sum_vec";
+    v.name = "v";
+    v.type = 1;
+    v.size = 8;
+    v.location =
+        krdbg::Location{krdbg::LocationKind::IndirectFrameOffset, -8, {}, 0, 0};
+    v.flags = krdbg::VariableParam;
+    info.variables = {v};
+    return info;
+}
+
 } // namespace
 
 KRDBG_TEST(session_line_stepping_in_over_and_out) {
@@ -584,6 +616,65 @@ KRDBG_TEST(session_register_live_range_in_a_caller_frame_is_unavailable) {
     // A memory-home variable in the caller frame still reads through its slot.
     const VariableView* outside = find_variable(caller, "outside");
     CHECK(outside != nullptr && outside->value == "88");
+}
+
+KRDBG_TEST(session_indirect_variable_reads_the_object_through_its_slot) {
+    auto target = std::make_unique<FakeTarget>();
+    FakeTarget* fake = target.get();
+    const auto reload =
+        std::function<bool(krdbg::IDebugTarget&, std::string&)>{};
+    const DebugSession session(
+        std::move(target),
+        std::optional<krdbg::DebugInfo>{make_indirect_debug_info()}, reload);
+
+    // The argument slot at frame_base - 8 holds the object's address; the object
+    // holds x = 1, y = 2.
+    const std::array<std::uint8_t, 4> slot{0x00, 0x20, 0x00, 0x00};
+    CHECK(fake->write_memory(0x20F8, slot));
+    const std::array<std::uint8_t, 8> object{1, 0, 0, 0, 2, 0, 0, 0};
+    CHECK(fake->write_memory(0x2000, object));
+
+    const std::vector<VariableView> locals = session.locals(0);
+    const VariableView* v = find_variable(locals, "v");
+    CHECK(v != nullptr);
+    if (v == nullptr) {
+        return;
+    }
+    CHECK(v->location.kind == krdbg::LocationKind::IndirectFrameOffset);
+    CHECK_EQ(v->type_name, std::string("Vec"));
+    CHECK_EQ(v->size, 8U);
+    CHECK(v->has_children);
+    CHECK(!v->unavailable);
+    const std::vector<krdbg::MemberView> members = session.members(*v);
+    CHECK_EQ(members.size(), 2U);
+    if (members.size() == 2U) {
+        CHECK_EQ(members[0].name, std::string("x"));
+        CHECK_EQ(members[0].value, std::string("1"));
+        CHECK_EQ(members[1].name, std::string("y"));
+        CHECK_EQ(members[1].value, std::string("2"));
+    }
+}
+
+KRDBG_TEST(session_indirect_variable_with_a_zero_slot_is_unavailable) {
+    auto target = std::make_unique<FakeTarget>();
+    const auto reload =
+        std::function<bool(krdbg::IDebugTarget&, std::string&)>{};
+    const DebugSession session(
+        std::move(target),
+        std::optional<krdbg::DebugInfo>{make_indirect_debug_info()}, reload);
+
+    // The slot still holds zero: the prologue has not spilled the argument, so
+    // the variable has no object to show and address zero must not be read.
+    const std::vector<VariableView> locals = session.locals(0);
+    const VariableView* v = find_variable(locals, "v");
+    CHECK(v != nullptr);
+    if (v == nullptr) {
+        return;
+    }
+    CHECK_EQ(v->value, std::string("?"));
+    CHECK(v->unavailable);
+    CHECK(!v->has_children);
+    CHECK(session.members(*v).empty());
 }
 
 KRDBG_TEST(session_matches_locals_by_function_symbol_and_shows_display_name) {

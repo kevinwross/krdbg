@@ -584,7 +584,13 @@ public:
                 decoded.pointer_bits = 16;
                 decoded.compiler = "kr216";
                 for (VariableInfo& variable : decoded.variables) {
-                    if (variable.location.kind == LocationKind::FrameOffset) {
+                    // The kr216 bridge records a positive distance from the
+                    // frame's top, so both the direct and the v1.2 indirect
+                    // records become negative offsets from the unwound frame
+                    // base.
+                    if (variable.location.kind == LocationKind::FrameOffset ||
+                        variable.location.kind ==
+                            LocationKind::IndirectFrameOffset) {
                         variable.location.frame_offset =
                             -variable.location.frame_offset;
                     }

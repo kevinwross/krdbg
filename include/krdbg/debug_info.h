@@ -17,11 +17,16 @@ inline constexpr std::uint32_t kInvalidFunction = 0xFFFFFFFFU;
 
 enum class TypeKind { Builtin, Pointer, Array, Struct, Union, Enum, Function, Unknown };
 
-enum class LocationKind { None, FrameOffset, Register, Absolute };
+// How a variable's storage is named. FrameOffset is the object at
+// frame_base + frame_offset; IndirectFrameOffset is a slot at
+// frame_base + frame_offset that holds the object's address, which the reader
+// takes with the target's pointer width and byte order before reading the
+// object (KDBG v1.2, ADR 0067).
+enum class LocationKind { None, FrameOffset, IndirectFrameOffset, Register, Absolute };
 
 struct Location {
     LocationKind kind = LocationKind::None;
-    std::int64_t frame_offset = 0;  // FrameOffset
+    std::int64_t frame_offset = 0;  // FrameOffset, IndirectFrameOffset
     std::string group;              // Register: group id
     int index = 0;                  // Register: value index
     std::uint64_t address = 0;      // Absolute
@@ -184,7 +189,8 @@ struct VariableView {
     // declared register home does not claim to be a live-range value.
     std::string location_text;
     // The value could not be read at this PC: a register-resident variable in a
-    // caller frame, or a slot flagged VariableSlotUnusable outside every range.
+    // caller frame, a slot flagged VariableSlotUnusable outside every range, or
+    // an indirect location whose slot holds no address yet.
     bool unavailable = false;
     // The frame base this view's FrameOffset resolves against; members() reads
     // through the location above instead of re-finding the variable.
