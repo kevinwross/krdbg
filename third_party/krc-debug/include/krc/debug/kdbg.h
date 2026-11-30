@@ -82,6 +82,10 @@ struct KdbgVarInfo {
     std::string scope;
 };
 
+// A variable in a function's frame. `offset` is the signed frame displacement of
+// the variable's storage: for `KdbgImage::variables` it is the object itself; for
+// `KdbgImage::indirect_variables` it is a slot holding the object's **address**
+// (v1.2). `type` and `size` always describe the object a debugger shows.
 struct KdbgVariable {
     std::string function;
     std::string name;
@@ -129,15 +133,21 @@ struct KdbgImage {
     std::vector<KdbgFunction> functions;
     std::vector<KdbgSymbol> symbols;
     std::vector<KdbgVariable> variables;
+    // v1.2: variables whose frame slot holds the address of the object (a by-value
+    // aggregate parameter passed as a hidden pointer). Same fields as `variables`;
+    // a reader reads pointer_width bytes at frame_base + offset, dereferences, and
+    // then reads `size` bytes of `type` there.
+    std::vector<KdbgVariable> indirect_variables;
     std::vector<KdbgVarInfo> variable_info;
     std::vector<KdbgLocation> locations;
     std::vector<KdbgScope> scopes;
     std::vector<KdbgType> types;
 };
 
-// The v1.1 facts a caller can require. `require_kdbg_feature` reports "newer
-// KDBG" when the payload's minor is newer than this reader, "predates v1.1"
-// when the payload is v1, and a plain missing-records error otherwise.
+// A fact a caller can require. `require_kdbg_feature` reports "newer KDBG" when
+// the payload's minor is newer than this reader, "predates v1.1"/"predates v1.2"
+// when the payload is older than the records the feature names, and a plain
+// missing-records error otherwise.
 enum class KdbgFeature {
     Locations,
     Scopes,
@@ -146,6 +156,8 @@ enum class KdbgFeature {
     ArrayTypes,
     TypeRefs,
     WideAddresses,
+    // v1.2: a variable at a frame slot that holds the object's address.
+    IndirectVariables,
 };
 
 [[nodiscard]] bool require_kdbg_feature(const KdbgImage& image,

@@ -3,10 +3,12 @@
 `kdbg.h` and `kdbg.cpp` are copied unchanged from KRCompiler:
 
 - Repository: <https://github.com/kevinwross/KRCompiler>
-- Commit: `e04b3b27541d62d98d6779e66f4508c77e91a1f6` (branch `adopt-krc`)
-- Version: KDBG v1.1
+- Commit: `bc6d7be` plus the uncommitted ADR 0067 producer changes (KDBG v1.2;
+  the producer side is not committed yet, so the two files carry what the
+  working tree has and a later sync must re-copy them from the landed commit)
+- Version: KDBG v1.2
 - Source paths: `include/krc/debug/kdbg.h`, `src/debug/kdbg.cpp`
-- Copied: 2026-11-20
+- Copied: 2026-11-29
 - License: MIT, copied to `LICENSE`
 
 KRCompiler exports the same implementation as `krc::debug`

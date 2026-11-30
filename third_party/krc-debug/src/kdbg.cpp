@@ -49,9 +49,11 @@ enum class Record : std::uint16_t {
     Function64 = 16,
     Symbol64 = 17,
     Location64 = 18,
+    // v1.2 addition. No v1.1 tag changes number or payload.
+    VariableIndirect = 19,
 };
 
-constexpr std::uint16_t kSupportedMinor = 1;
+constexpr std::uint16_t kSupportedMinor = 2;
 
 std::uint32_t crc32(std::span<const std::uint8_t> data) {
     std::uint32_t crc = 0xFFFFFFFFu;
@@ -243,6 +245,11 @@ std::vector<std::uint8_t> encode_kdbg(const KdbgImage& image) {
         strings.add(variable.name);
         strings.add(variable.type);
     }
+    for (const auto& variable : image.indirect_variables) {
+        strings.add(variable.function);
+        strings.add(variable.name);
+        strings.add(variable.type);
+    }
     for (const auto& info : image.variable_info) {
         strings.add(info.function);
         strings.add(info.name);
@@ -329,6 +336,17 @@ std::vector<std::uint8_t> encode_kdbg(const KdbgImage& image) {
         put_u32(data, strings.add(variable.type));
         put_u32(data, variable.size);
         record(payloads[4], Record::Variable, data);
+    }
+    // v1.2: same payload shape as Variable, a new tag so a v1.1 reader skips the
+    // record instead of reading the pointer's slot as the object.
+    for (const auto& variable : image.indirect_variables) {
+        std::vector<std::uint8_t> data;
+        put_u32(data, strings.add(variable.function));
+        put_u32(data, strings.add(variable.name));
+        put_u32(data, variable.offset);
+        put_u32(data, strings.add(variable.type));
+        put_u32(data, variable.size);
+        record(payloads[4], Record::VariableIndirect, data);
     }
     for (const auto& info : image.variable_info) {
         std::vector<std::uint8_t> data;
@@ -444,7 +462,15 @@ std::vector<std::uint8_t> encode_kdbg(const KdbgImage& image) {
         output[index] = static_cast<std::uint8_t>(magic[index]);
     }
     set_u16(output, 4, image.major_version);
-    set_u16(output, 6, image.minor_version);
+    // A payload that carries a v1.2 record declares minor 2 even when the caller
+    // left the default; an older reader then skips the unknown tag (or reports
+    // "newer KDBG" when it requires a record it does not implement) rather than
+    // misreading it.
+    const std::uint16_t payload_minor =
+        image.indirect_variables.empty()
+            ? image.minor_version
+            : std::max<std::uint16_t>(image.minor_version, 2);
+    set_u16(output, 6, payload_minor);
     set_u32(output, 8, kHeaderSize);
     set_u32(output, 12, 0);
     set_u32(output, 16, image.target_id);
@@ -614,6 +640,15 @@ bool decode_kdbg(std::span<const std::uint8_t> data, KdbgImage& image, std::stri
                          string_at(strings, read_u32(payload, 12))});
                 }
                 break;
+            case Record::VariableIndirect:
+                if (payload.size() >= 20) {
+                    image.indirect_variables.push_back(
+                        {string_at(strings, read_u32(payload, 0)),
+                         string_at(strings, read_u32(payload, 4)), read_u32(payload, 8),
+                         read_u32(payload, 16),
+                         string_at(strings, read_u32(payload, 12))});
+                }
+                break;
             case Record::VarInfo:
                 if (payload.size() >= 16) {
                     KdbgVarInfo info;
@@ -721,6 +756,7 @@ bool require_kdbg_feature(const KdbgImage& image, KdbgFeature feature,
         return false;
     }
     const char* name = "feature";
+    std::uint16_t required_minor = 1;
     switch (feature) {
     case KdbgFeature::Locations:
         name = "location";
@@ -743,9 +779,14 @@ bool require_kdbg_feature(const KdbgImage& image, KdbgFeature feature,
     case KdbgFeature::WideAddresses:
         name = "wide-address";
         break;
+    case KdbgFeature::IndirectVariables:
+        name = "indirect-variable";
+        required_minor = 2;
+        break;
     }
-    if (image.minor_version < 1) {
-        error = "KDBG 1.0 payload predates the " + std::string(name) +
+    if (image.minor_version < required_minor) {
+        error = "KDBG 1." + std::to_string(image.minor_version) +
+                " payload predates the " + std::string(name) +
                 " records; newer KDBG required";
         return false;
     }
@@ -759,6 +800,9 @@ bool require_kdbg_feature(const KdbgImage& image, KdbgFeature feature,
         break;
     case KdbgFeature::VariableInfo:
         present = !image.variable_info.empty();
+        break;
+    case KdbgFeature::IndirectVariables:
+        present = !image.indirect_variables.empty();
         break;
     case KdbgFeature::BaseTypes:
         for (const auto& type : image.types) {
@@ -796,7 +840,8 @@ std::string dump_kdbg_text(const KdbgImage& image) {
         << " pointer=" << static_cast<unsigned>(image.pointer_width)
         << " locations=" << image.locations.size()
         << " scopes=" << image.scopes.size()
-        << " varinfo=" << image.variable_info.size() << '\n';
+        << " varinfo=" << image.variable_info.size()
+        << " indirectVariables=" << image.indirect_variables.size() << '\n';
     for (const auto& source : image.sources) {
         out << "source " << source.id << " " << source.path << '\n';
     }
@@ -834,6 +879,11 @@ std::string dump_kdbg_text(const KdbgImage& image) {
     }
     for (const auto& variable : image.variables) {
         out << "variable " << variable.function << "." << variable.name
+            << " offset=" << variable.offset << " type=" << variable.type
+            << " size=" << variable.size << '\n';
+    }
+    for (const auto& variable : image.indirect_variables) {
+        out << "variable-indirect " << variable.function << "." << variable.name
             << " offset=" << variable.offset << " type=" << variable.type
             << " size=" << variable.size << '\n';
     }
@@ -885,6 +935,15 @@ std::string dump_kdbg_json(const KdbgImage& image) {
     for (std::size_t index = 0; index < image.variables.size(); ++index) {
         if (index != 0) out << ',';
         const auto& variable = image.variables[index];
+        out << "{\"function\":\"" << json_escape(variable.function) << "\",\"name\":\""
+            << json_escape(variable.name) << "\",\"offset\":" << variable.offset
+            << ",\"size\":" << variable.size << ",\"type\":\""
+            << json_escape(variable.type) << "\"}";
+    }
+    out << "],\"indirectVariables\":[";
+    for (std::size_t index = 0; index < image.indirect_variables.size(); ++index) {
+        if (index != 0) out << ',';
+        const auto& variable = image.indirect_variables[index];
         out << "{\"function\":\"" << json_escape(variable.function) << "\",\"name\":\""
             << json_escape(variable.name) << "\",\"offset\":" << variable.offset
             << ",\"size\":" << variable.size << ",\"type\":\""
@@ -963,7 +1022,9 @@ bool find_kdbg_section(std::span<const std::uint8_t> image, KdbgSection& section
     const bool kr32 = image[0] == 'K' && image[1] == '3' && image[2] == '2';
     const bool kex = image[0] == 'K' && image[1] == 'R' && image[2] == '1' &&
                      image[3] == '6';
-    if (!kr32 && !kex) {
+    const bool k216 = image[0] == 'K' && image[1] == '2' && image[2] == '1' &&
+                      image[3] == '6';
+    if (!kr32 && !kex && !k216) {
         error = "unrecognised image container";
         return false;
     }
@@ -981,7 +1042,7 @@ bool find_kdbg_section(std::span<const std::uint8_t> image, KdbgSection& section
         section_count = read_u32(image, 12);
         table_offset = kHeaderSize;
         string_offset = read_u32(image, 32);
-    } else {
+    } else if (kex) {
         section.container = "kex";
         section_count = read_u16(image, 20);
         table_offset = read_u32(image, 28);
@@ -994,6 +1055,12 @@ bool find_kdbg_section(std::span<const std::uint8_t> image, KdbgSection& section
             }
             section.image_base = read_u16(image, first + 8);
         }
+    } else {
+        section.container = "k216";
+        section.image_base = read_u32(image, 24);
+        section_count = read_u16(image, 20);
+        table_offset = read_u32(image, 28);
+        string_offset = read_u32(image, 36);
     }
     if (string_offset > image.size()) {
         error = "image string table is out of bounds";
